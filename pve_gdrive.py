@@ -31,7 +31,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
-SURUM = "1.11.5"
+SURUM = "1.11.6"
 CONFIG_PATH = os.environ.get("PVE_GDRIVE_CONF", "/etc/pve-gdrive.conf")
 LOCK_DIR    = "/tmp"
 
@@ -690,6 +690,34 @@ def butunluk_izle():
 def tick_damgasi_yaz():
     put_state_root({"last_tick": now_str(), "last_tick_epoch": int(time.time())})
 
+def tick_kilit_yolu(): return os.path.join(LOCK_DIR, "pve-gdrive-tick.lock")
+
+def tick_kilidi_al():
+    """Tur boyunca tutulan kilit; surec olurse cekirdek birakir, bayat kalmaz.
+    Alinamazsa None: kilit yalnizca saglik bilgisidir, turu asla engellemez."""
+    f = None
+    try:
+        f = open(tick_kilit_yolu(), "a+")
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except Exception as e:
+        yut("tick_kilidi_al", e)
+        if f: f.close()
+        return None
+
+def tick_suruyor():
+    """Su anda bir zamanlayici turu kosuyor mu? Emin olunamazsa False: gercekten
+    duran zamanlayicinin alarmi susturulmasin. Paylasimli kilit denenir, boylece
+    ayni anda bakan iki denetim birbirini 'tur suruyor' sanmaz."""
+    try:
+        with open(tick_kilit_yolu(), "r") as f:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError: return True
+    except FileNotFoundError: return False
+    except Exception as e:
+        yut("tick_suruyor", e); return False
+
 def tick_yasi_dk():
     """Son tick'in uzerinden kac dakika gecti? Hic calismadiysa None."""
     try:
@@ -706,6 +734,11 @@ def tick_sagligi():
     if yas is None:
         return "bilinmiyor", M("Zamanlayici henuz hic calismadi.")
     if yas > esik:
+        # Uzun yukleme sirasinda timer yeni tur baslatmaz: damga eskir ama
+        # zamanlayici durmus degildir. Ayrimi turun tuttugu kilit yapar.
+        if tick_suruyor():
+            return "iyi", (M("Zamanlayici turu {d} dakikadir suruyor (yedekleme calisiyor).")
+                           .replace("{d}", str(int(yas))))
         return "gecikmis", (M("Zamanlayici {d} dakikadir calismadi (esik {e} dk). "
                               "pve-gdrive-tick.timer duruyor olabilir.")
                             .replace("{d}", str(int(yas))).replace("{e}", str(int(esik))))
@@ -1838,6 +1871,7 @@ def build_report(p):
 
     tick_durum, tick_mesaj = tick_sagligi()
     if tick_durum != "iyi": uyari.append(tick_mesaj)
+    elif tick_mesaj: L += ["  " + tick_mesaj, ""]
     bt_durum, bt_mesaj = butunluk_kontrol()
     if bt_durum == "DEGISTI": uyari.append(bt_mesaj)
     if s.get("status") == "HATA": uyari.append("Son calisma HATA ile bitti.")
@@ -3099,6 +3133,16 @@ def do_run(pid, trigger="zamanlanmis"):
 
 def do_tick():
     """systemd timer bunu sik araliklarla cagirir; vakti gelen planlari calistirir."""
+    kilit = tick_kilidi_al()
+    try: return _tick_turu()
+    finally:
+        # Uzun turun sonunda damga saatler oncesinden kalir; yenilenmezse bir
+        # sonraki tura kadar (5 dk) yine yanlis alarm verirdi.
+        try: tick_damgasi_yaz()
+        except Exception as e: yut("tick_damgasi_yaz", e)
+        if kilit: kilit.close()
+
+def _tick_turu():
     tick_damgasi_yaz()      # "yasiyorum": timer durursa arayuz ve rapor fark etsin
     try: butunluk_izle()    # betik beklenmedik sekilde degistiyse haber ver
     except Exception as e: yut("butunluk_izle", e)
@@ -4477,7 +4521,7 @@ def komut_saglik():
     yas = tick_yasi_dk()
     satir = [f"zamanlayici : {d}"]
     if yas is not None: satir.append(f"son tick    : {int(yas)} dk once")
-    if m: satir.append(f"uyari       : {m}")
+    if m: satir.append(f"{'bilgi' if d == 'iyi' else 'uyari'}       : {m}")
     return "\n".join(satir)
 
 def komut_butunluk():
@@ -7146,6 +7190,8 @@ const EN = {
     "varsayilan rota": "default route",
     "Köprü (vmbr0) sayaçları VM'ler arası yerel trafiği de sayar — o trafik internete hiç çıkmaz, yükleme hızınla yarışmaz. Köprünün altındaki bond/fiziksel arayüz doğru ölçümü verir.": "A bridge (vmbr0) also counts VM-to-VM local traffic, which never reaches the internet and does not compete with your upload. The bond or physical interface under the bridge gives the correct measurement.",
     "Zamanlayici henuz hic calismadi.": "The scheduler has never run yet.",
+    "Zamanlayici turu {d} dakikadir suruyor (yedekleme calisiyor).":
+        "The scheduler pass has been running for {d} minutes (backup in progress).",
     "Bağlandığın sunucu": "Server you are connecting to",
     "Oturum sahibi": "Signed in as",
     "Oturumu kapat": "Sign out",
@@ -10639,7 +10685,7 @@ def main():
         d, m2 = tick_sagligi()
         yas = tick_yasi_dk()
         print(f"zamanlayici : {d}" + (f" (son tick {int(yas)} dk once)" if yas is not None else ""))
-        if m2: print(f"uyari       : {m2}")
+        if m2: print(f"{'bilgi' if d == 'iyi' else 'uyari'}       : {m2}")
         sys.exit(0 if d == "iyi" else 1)
     elif cmd == "serve": serve()
     elif cmd == "snapshot":

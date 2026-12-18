@@ -1121,6 +1121,40 @@ def t_tick_sagligi():
         esit(G.tick_sagligi()[0], "iyi", "esik yukselince iyi olmali")
     finally: o.temizle()
 
+@test("uzun yukleme zamanlayici durmus sayilmaz", "izleme")
+def t_tick_suruyor():
+    """Tur surerken damga eskir ama alarm verilmemeli; tur olurse alarm donmeli."""
+    o = Ortam()
+    try:
+        G = o.modul(); o.plan(); G.load_cfg()
+        o.yamala(G, "LOCK_DIR", o.dizin)
+        def eskit(): G.put_state_root({"last_tick_epoch": int(time.time()) - 3 * 3600})
+        gorulen = {}
+        def uzun_tur():
+            eskit()
+            gorulen["ic"] = G.tick_sagligi()
+            # Arayuz ayri surectir: ayni soruyu disaridan da sor
+            r = subprocess.run([sys.executable, "-c",
+                "import fcntl,sys\nf=open(sys.argv[1])\n"
+                "try: fcntl.flock(f, fcntl.LOCK_SH|fcntl.LOCK_NB); print('bos')\n"
+                "except BlockingIOError: print('dolu')", G.tick_kilit_yolu()],
+                capture_output=True, text=True)
+            gorulen["dis"] = r.stdout.strip()
+            gorulen["rapor"] = str(G.build_report(G.get_plan("p1")))
+            return []
+        o.yamala(G, "_tick_turu", uzun_tur)
+        G.do_tick()
+        esit(gorulen["ic"][0], "iyi", "tur surerken gecikmis denmemeli")
+        dogru("180" in gorulen["ic"][1], f"sure yazmali: {gorulen['ic'][1]}")
+        esit(gorulen["dis"], "dolu", "kilit baska surecten de gorunmeli")
+        dogru("duruyor olabilir" not in gorulen["rapor"], "raporda yanlis alarm olmamali")
+        dogru("yedekleme calisiyor" in gorulen["rapor"], "raporda turun surdugu yazmali")
+        esit(G.tick_sagligi(), ("iyi", ""), "tur bitince damga taze olmali")
+        eskit()
+        esit(G.tick_sagligi()[0], "gecikmis", "tur yokken eski damga hala alarm vermeli")
+        dogru(not G.tick_suruyor(), "bosta kilit gorunmemeli")
+    finally: o.temizle()
+
 @test("tick her calismada damga birakir", "izleme")
 def t_tick_damga():
     o = Ortam()

@@ -2,6 +2,20 @@
 
 Bu projede yapılan tüm iddialar ölçülerek doğrulanmıştır; her sürümde nasıl doğrulandığı yazılıdır.
 
+## 1.11.6 — 2026-12-18
+
+### Uzun yükleme sürerken "zamanlayıcı duruyor olabilir" yanlış alarmı
+
+Yükleme saatlerce sürerken zamanlayıcı yeni tur başlatmaz. Son tur damgası eskidiği için
+haftalık rapor ve arayüz "Zamanlayıcı 304 dakikadır çalışmadı" diyordu (14 Aralık raporu).
+
+- Tur, çalıştığı sürece bir kilit tutar. Kilit doluyken alarm verilmez, raporda
+  "turu N dakikadır sürüyor (yedekleme çalışıyor)" yazar.
+- Süreç ölürse kilidi çekirdek bırakır: gerçekten duran zamanlayıcının alarmı aynen çalışır.
+- Tur bitince damga yenilenir, sonraki tura kadar geçen sürede de alarm çıkmaz.
+
+**Doğrulandı.** 165 geçti, 0 kaldı.
+
 ## 1.11.5 — 2026-12-18
 
 ### Yavaş günde yükleme 6 saatte kesiliyordu; rclone hataları loga düşmüyordu
