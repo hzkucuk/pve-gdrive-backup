@@ -2,6 +2,23 @@
 
 Bu projede yapılan tüm iddialar ölçülerek doğrulanmıştır; her sürümde nasıl doğrulandığı yazılıdır.
 
+## 1.11.5 — 2026-12-18
+
+### Yavaş günde yükleme 6 saatte kesiliyordu; rclone hataları loga düşmüyordu
+
+Canlıda görüldü: 18 Aralık'ta yükleme 04:00'te başladı, 10:00 ve 16:00'da systemd
+tarafından kesildi, 19:30'da tamamlandı. Kesilen koşu yarım kalan arşive sıfırdan başlıyor.
+
+- **Süre sınırı.** `pve-gdrive-tick.service` `TimeoutStartSec` 6 saatten 14 saate çıktı.
+- **rclone hataları.** `ERROR` satırları geldiği anda loga yazılır (koşu başına en fazla
+  `rclone_tail_lines` satır). Eskiden yalnızca çıktının son 4 satırı yazılıyordu, dosyanın
+  neden baştan yüklendiği görünmüyordu. Yükleme oturum kimliği (`upload_id`) maskelenir.
+- **Not.** Arayüzden güncelleme yalnızca `pve_gdrive.py`'yi yeniler. Yeni süre sınırı için
+  `systemd/pve-gdrive-tick.service` de `/etc/systemd/system/` altına kopyalanıp
+  `systemctl daemon-reload` çalıştırılmalıdır.
+
+**Doğrulandı.** 164 geçti, 0 kaldı.
+
 ## 1.11.4 — 2026-10-15
 
 ### Yalnızca log kalmış set yedek sayılmıyor; gerçek arşivi tabandan itip sildiremiyor

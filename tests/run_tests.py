@@ -1759,7 +1759,38 @@ def t_systemd_onfailure():
         s2 = open(os.path.join(kok, birim)).read()
         dogru("OnFailure=pve-gdrive-bildir@%n.service" in s2, f"{birim} OnFailure tanimlamali")
     tick = open(os.path.join(kok, "pve-gdrive-tick.service")).read()
-    dogru("TimeoutStartSec" in tick, "tick sonsuza kadar surmemeli")
+    dogru("TimeoutStartSec=14h" in tick.splitlines(),
+          "tick sonsuza kadar surmemeli, ama yavas gunde de kesilmemeli (14 saat)")
+
+@test("rclone hata satirlari aninda loga yazilir", "izleme")
+def t_rclone_hata_logu():
+    """do_copy uzerinden, gercek bir alt surecle: hata ciktinin ortasinda kalsa da
+    (son 4 satirda degilse de) loga dusmeli; satir sayisi sinirli olmali."""
+    o = Ortam()
+    try:
+        o.plan()
+        c = o.oku_cfg(); c["rclone_tail_lines"] = 5; o.yaz_cfg(c)
+        G = o.modul(); G.load_cfg(); G.cfg(force=True)
+        sahte = os.path.join(o.dizin, "rclone-hatali")
+        with open(sahte, "w") as f:
+            f.write("#!" + sys.executable + "\n"
+                    "print('<3>ERROR : a.zst: Failed to copy: reset https://x/?upload_id=GIZLI&b=1')\n"
+                    "print('2026/12/18 05:00:00 ERROR : b.zst: ikinci bicim')\n"
+                    "print('<6>INFO  : ERROR : adli-dosya: Copied (new)')\n"
+                    "for i in range(20): print('<3>ERROR : dolgu', i)\n"
+                    "for i in range(20): print('<6>INFO  : sonraki', i)\n")
+        os.chmod(sahte, 0o755)
+        gercek = G.subprocess.Popen
+        o.yamala(G.subprocess, "Popen", lambda a, **k: gercek([sahte], **k))
+        G.do_copy(next(x for x in G.load_cfg()["plans"] if x["id"] == "p1"))
+        ic = open(c["log_file"]).read()
+        dogru("a.zst: Failed to copy" in ic, "ortadaki hata loga dusmeli")
+        dogru("b.zst: ikinci bicim" in ic, "tarihli bicim de taninmali")
+        dogru("GIZLI" not in ic, "yukleme oturum kimligi loga yazilmamali")
+        dogru("adli-dosya" not in ic, "INFO satiri hata sayilmamali")
+        esit(ic.count("rclone: <3>ERROR") + ic.count("rclone: 2026/"), 5, "satir siniri")
+        dogru("gerisi yazilmayacak" in ic, "sinir asildigi soylenmeli")
+    finally: o.temizle()
 
 @test("koprunun altindaki uplink secilir", "bantgenisligi")
 def t_wan_iface():

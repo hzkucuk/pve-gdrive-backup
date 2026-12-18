@@ -12,7 +12,9 @@ OnFailure=pve-gdrive-bildir@%n.service
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/bin/pve_gdrive.py tick
 # Bir tur asla sonsuza kadar surmesin: kilitli kalan surec sonrakini de bloklar
-TimeoutStartSec=6h
+# 14 saat: buyuk bir arsiv bastan yuklenirse 6 saat yetmiyor, kesilen kosu da
+# dosyaya sifirdan basliyordu. 04:00 + 14 saat = 18:00, vzdump'tan (21:00) once.
+TimeoutStartSec=14h
 
 # --- Kaynak denetimi: yedekleme isi hipervizoru ve VM/CT'leri yormasin ---
 Nice=10

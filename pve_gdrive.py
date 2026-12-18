@@ -31,7 +31,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
-SURUM = "1.11.4"
+SURUM = "1.11.5"
 CONFIG_PATH = os.environ.get("PVE_GDRIVE_CONF", "/etc/pve-gdrive.conf")
 LOCK_DIR    = "/tmp"
 
@@ -2044,6 +2044,27 @@ def filtre_kurallari(p, budanan=()):
         args += ["--filter", "- *"]     # gerisi disarida kalir
     return args
 
+# rclone log satiri: "<3>ERROR : dosya: mesaj" (systemd altinda <N> onekiyle) ya da
+# "2026/12/18 16:00:47 ERROR : ...". Seviye satirin BASINDA aranir: adinda ERROR
+# gecen bir dosya hata sayilmasin.
+RE_RCLONE_HATA = re.compile(r"^\s*(?:<\d>)?\s*(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\s+)?(?:ERROR|CRITICAL)\s*:")
+RE_UPLOAD_ID = re.compile(r"(upload_id=)[^&\s\"']+", re.I)
+
+def rclone_hata_logcu(pid):
+    """rclone hata satirlarini aninda loga yazan islev dondurur.
+    Eskiden yalnizca ciktinin son 4 satiri loglaniyordu: bastan yuklenen bir
+    dosyanin nedeni gorunmuyor, systemd sureci keserse hicbir sey kalmiyordu.
+    Kosu basina en fazla rclone_tail_lines satir yazilir; log sismez."""
+    sinir = max(1, int(cfg().get("rclone_tail_lines") or 40)); sayac = {"n": 0}
+    def yaz(l):
+        if not RE_RCLONE_HATA.match(l): return
+        sayac["n"] += 1
+        if sayac["n"] <= sinir:
+            log("rclone: " + RE_UPLOAD_ID.sub(r"\1***", l.strip())[:500], pid)
+        elif sayac["n"] == sinir + 1:
+            log(f"rclone: {sinir} hata satiri yazildi, bu kosuda gerisi yazilmayacak", pid)
+    return yaz
+
 def do_copy(p):
     args = ["copy", p["src_dir"], p["remote"],
             "--transfers", str(p["transfers"]), "--checkers", str(p["checkers"]),
@@ -2077,7 +2098,9 @@ def do_copy(p):
     set_progress(p["id"], {"phase": "kopyalama", "phase_label": "Drive'a yükleniyor",
                            "started": t0, "pct": 0})
     rc_calisti = {"ok": False}
+    hata_yaz = rclone_hata_logcu(p["id"])
     def on_line(l):
+        hata_yaz(l)
         # rc API'si calisiyorsa yapisal veri onceliklidir; log ayristirma yalnizca yedek.
         if rc_calisti["ok"]: return
         st = parse_stats(l)
