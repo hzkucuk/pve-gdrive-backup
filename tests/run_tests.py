@@ -4074,6 +4074,7 @@ def t_durdur_rclone():
 def t_durdur_ucu():
     o = Ortam()
     try:
+        o.vzdump_seti("qemu-100", 0)       # bos kaynak artik HATA sayiliyor
         G = o.modul(); o.plan(); G.load_cfg()
         G.durdur_temizle("p1")
         # Calismayan planda durdurma reddedilmeli
@@ -4281,6 +4282,143 @@ def t_komut_yikici_yok():
     finally: o.temizle()
 
 # ============================ KOSUCU ============================
+
+# ============================ SESSIZ KUSURLAR (1.11.7) ============================
+@test("vzdump yuzunden atlanan yedek ayni gun yeniden denenir", "cakisma")
+def t_atlanan_slot():
+    from datetime import datetime, timedelta
+    o = Ortam()
+    try:
+        o.vzdump_seti("qemu-100", 0)
+        o.plan(wait_for_vzdump=True, vzdump_wait_min=0, run_at="00:00", notify_skipped=True)
+        G = o.modul(); p = G.get_plan("p1"); bildirim = []
+        G.maybe_report = lambda *a, **k: bildirim.append(a[1])
+        durum = lambda: G.pstate(G.read_state(), "p1")
+        G.put_pstate("p1", {"last_run": "2026-01-01 00:00:10", "status": "basarili"})
+        os.environ["MOCK_VZDUMP"] = "1"
+        try:
+            G.do_run("p1", "zamanlanmis"); G.do_run("p1", "zamanlanmis")
+        finally: os.environ.pop("MOCK_VZDUMP", None)
+        s = durum()
+        esit(s["status"], "atlandi", "durum")
+        dogru(G.is_due(p, s), "atlanan slot sonraki turda yeniden denenmeli")
+        esit(len([h for h in s["history"] if h["status"] == "atlandi"]), 1,
+             "tekrarlar gecmisi doldurmamali")
+        esit(bildirim, ["atlandi"], "tek bildirim gitmeli")
+        G.do_run("p1", "zamanlanmis"); s = durum()
+        esit(s["status"], "basarili", "vzdump bitince yuklenmeli")
+        dogru(not G.is_due(p, s), "tamamlanan slot yeniden calismamali")
+
+        # Gece yarisini gecen bekleme de kaybolmaz; 24 saat sonra biter.
+        p["run_at"] = "23:30"; slot = datetime(2026, 8, 8, 23, 30)
+        b = {"last_run": "2026-08-07 23:40:00", "atlanan_slot": slot.strftime(G.TS_FMT)}
+        dogru(G.is_due(p, b, slot + timedelta(minutes=65)), "00:35'te hala denenmeli")
+        dogru(not G.bekleyen_slot(b, slot + timedelta(hours=25)), "sonsuza kadar surmemeli")
+        esit(G.planli_slot(p, datetime(2026, 8, 9, 0, 10)), slot, "gece yarisi sonrasi slot dunku")
+    finally: o.temizle()
+
+@test("elle baslatilan kosu atlaninca zamanlayici tetiklenmez", "cakisma")
+def t_elle_atlanan():
+    o = Ortam()
+    try:
+        o.vzdump_seti("qemu-100", 0)
+        o.plan(wait_for_vzdump=True, vzdump_wait_min=0)
+        G = o.modul()
+        os.environ["MOCK_VZDUMP"] = "1"
+        try: G.do_run("p1", "elle")
+        finally: os.environ.pop("MOCK_VZDUMP", None)
+        dogru(not G.pstate(G.read_state(), "p1").get("atlanan_slot"), "elle kosu slot birakmamali")
+    finally: o.temizle()
+
+@test("BOS KAYNAKTA (disk bagli degil) HICBIR YEDEK SILINMEZ", "retention")
+def t_bos_kaynak():
+    o = Ortam()
+    try:
+        for g in (40, 41, 42): o.vzdump_seti("qemu-100", g)
+        o.plan(keep_days=1, keep_count=1); G = o.modul()
+        G.do_copy(G.get_plan("p1")); once = o.drive()
+        dogru(once, "kontrol: Drive'da yedek olmali")
+        for ad in os.listdir(o.dump): os.remove(os.path.join(o.dump, ad))
+        G.do_run("p1", "test"); s = G.pstate(G.read_state(), "p1")
+        esit(s["status"], "HATA", "bos kaynak basari sayilmamali")
+        dogru("disk bagli mi" in s["summary"], f"sebep yazmali: {s['summary']}")
+        esit(sorted(o.drive()), sorted(once), "Drive'daki yedeklere dokunulmamali")
+    finally: o.temizle()
+
+@test("her gun hata veren planda 'gundur basarili yedek yok' uyarisi cikar", "izleme")
+def t_basarisiz_gun_sayisi():
+    from datetime import datetime, timedelta
+    o = Ortam()
+    try:
+        o.vzdump_seti("qemu-100", 0); o.plan(report_stale_days=2); G = o.modul()
+        z = lambda g: (datetime.now() - timedelta(days=g)).strftime(G.TS_FMT)
+        hist = [{"time": z(g), "status": "HATA", "summary": ""} for g in range(5)]
+        G.put_pstate("p1", {"last_run": z(0), "status": "HATA", "last_ok": z(5), "history": hist})
+        dogru("5.0 gundur basarili yedek yok" in G.build_report(G.get_plan("p1"))[0], "uyari cikmali")
+        G.put_pstate("p1", {"last_ok": None})
+        dogru("En az 4.0 gundur" in G.build_report(G.get_plan("p1"))[0], "hic basari yoksa en az")
+        G.put_pstate("p1", {"last_ok": z(1)})
+        dogru("gundur basarili yedek yok" not in G.build_report(G.get_plan("p1"))[0],
+              "esik dolmadan uyarmamali")
+        G.do_run("p1", "test")
+        dogru(G.pstate(G.read_state(), "p1").get("last_ok") >= z(0)[:10], "basari kaydedilmeli")
+    finally: o.temizle()
+
+@test("istisnayla biten kosu gecmise ve Telegram'a duser", "izleme")
+def t_istisna_gecmiste():
+    o = Ortam()
+    try:
+        o.plan(src_dir=os.path.join(o.dump, "yok"), notify_failure=True); G = o.modul(); tg = []
+        G.send_mail = lambda *a, **k: True
+        G.tg_gonder = lambda m, p=None, **k: tg.append(m)
+        G.do_run("p1", "test"); s = G.pstate(G.read_state(), "p1")
+        esit([h["status"] for h in s["history"]], ["HATA"], "gecmiste gorunmeli")
+        dogru("1 hata" in G.build_report(G.get_plan("p1"))[0], "rapor hatayi saymali")
+        dogru(len(tg) == 1 and "kaynak klasor yok" in tg[0], f"Telegram: {tg}")
+    finally: o.temizle()
+
+@test("Durdur denince siradaki yedek hedef denenmez", "durdur")
+def t_durdur_yedek_hedef():
+    o = Ortam()
+    try:
+        o.vzdump_seti("qemu-100", 0)
+        o.plan(remote="gdrive:birincil", yedek_hedefler=["gdrive:yedek1"]); G = o.modul()
+        cagri = []
+        def sahte(pl):
+            cagri.append(pl["remote"]); G.durdur_iste("p1"); return False, 0
+        G.do_copy = sahte
+        ok, _, _, aktif, _ = G._asama_kopyala(G.get_plan("p1"), "p1")
+        esit(cagri, ["gdrive:birincil"], "durdurmadan sonra yeni yukleme baslamamali")
+        dogru(not ok and aktif is None, "durdurulan kosu basarili sayilmamali")
+        G.durdur_temizle("p1")
+    finally: o.temizle()
+
+@test("proxmox-link.sh not okunamazsa hicbir sey yazmaz", "kurulum")
+def t_link_not_korur():
+    import tempfile, shutil
+    d = tempfile.mkdtemp()
+    try:
+        yazilan = os.path.join(d, "yazilan"); sahte = os.path.join(d, "pvesh")
+        open(sahte, "w").write('#!/bin/sh\nif [ "$1" = get ]; then printf "%s" "$NOT_JSON"; exit "$NOT_RC"; fi\n'
+                               f'printf "%s" "$4" > "{yazilan}"\n')
+        os.chmod(sahte, 0o755)
+        def kos(ham, rc="0"):
+            if os.path.exists(yazilan): os.remove(yazilan)
+            r = subprocess.run(["bash", os.path.join(KOK, "proxmox-link.sh"), "10.0.0.1"],
+                               capture_output=True, text=True, timeout=30,
+                               env={**os.environ, "PATH": d + os.pathsep + os.environ["PATH"],
+                                    "NOT_JSON": ham, "NOT_RC": rc})
+            return r.returncode, (open(yazilan).read() if os.path.exists(yazilan) else None)
+        for ham, rc in (("", "1"), ("bozuk{", "0"), ("", "0")):
+            kod, y = kos(ham, rc)
+            dogru(kod != 0 and y is None, f"okuma hatasinda yazmamali: {ham!r} rc={rc} -> {kod}, {y!r}")
+        kod, y = kos('{"description": "Onemli not\\n<!-- pve-gdrive --> eski"}')
+        esit(kod, 0, "normal durumda calismali")
+        dogru("Onemli not" in y and "eski" not in y and "10.0.0.1" in y, f"not korunmali: {y!r}")
+        kod, y = kos("{}")
+        dogru(kod == 0 and "10.0.0.1" in y, "not alani hic yoksa link yazilmali")
+    finally: shutil.rmtree(d)
+
 def main():
     gruplar = {}
     for grup, ad, fn in TESTLER:

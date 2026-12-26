@@ -17,8 +17,14 @@ url="${sema}://${host}:${port}"
 mark="<!-- pve-gdrive -->"
 line="${mark} [🗄️ Google Drive Yedek](${url})"
 
-cur="$(pvesh get /cluster/options --output-format json 2>/dev/null | python3 -c \
-  "import json,sys; print(json.load(sys.stdin).get('description',''))" 2>/dev/null || echo "")"
+# Okuma hatasi "not bos" DEGILDIR: bos sayilsaydi kullanicinin notlari silinip yerine
+# yalnizca link yazilirdi. Okunamazsa hicbir sey yazmadan cik.
+if ! ham="$(pvesh get /cluster/options --output-format json)" || \
+   ! cur="$(printf '%s' "$ham" | python3 -c \
+     "import json,sys; print(json.load(sys.stdin).get('description') or '')")"; then
+  echo "HATA: Datacenter notlari okunamadi, hicbir sey degistirilmedi." >&2
+  exit 1
+fi
 
 if printf '%s' "$cur" | grep -q "$mark"; then
   cur="$(printf '%s' "$cur" | grep -v "$mark" || true)"

@@ -1416,6 +1416,25 @@ def next_run(p, ref=None):
         return c
     return None
 
+def bekleyen_slot(s, ref=None):
+    """vzdump yuzunden atlanip hala tamamlanmamis planli saat, yoksa None.
+
+    24 saat gecerlidir: gece yarisini gecen bekleme de (saat 23:30 plani) kaybolmaz.
+    Slottan sonra biten herhangi bir kosu (last_run) slotu kapatir."""
+    try:
+        slot = datetime.strptime(s.get("atlanan_slot") or "", TS_FMT)
+        lr = s.get("last_run")
+        if lr and datetime.strptime(lr, TS_FMT) >= slot: return None
+    except ValueError: return None
+    now = ref or datetime.now()
+    return slot if slot <= now < slot + timedelta(hours=24) else None
+
+def planli_slot(p, ref):
+    """ref anindan onceki en yakin planli saat."""
+    hh, mm = _hhmm(p)
+    slot = ref.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    return slot if slot <= ref else slot - timedelta(days=1)
+
 def is_due(p, s, ref=None):
     """Bugunun planlanan saati gectiyse ve o saatten sonra hic calismadiysa vakti gelmistir.
 
@@ -1432,6 +1451,7 @@ def is_due(p, s, ref=None):
     if not p.get("enabled", True): return False
     hh, mm = _hhmm(p); wd = p.get("weekdays") or []
     now = ref or datetime.now()
+    if bekleyen_slot(s, now): return True
     sched = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
     if now < sched: return False
     if wd and sched.isoweekday() not in wd: return False
@@ -1812,6 +1832,20 @@ def local_guests(p):
         if m: out.add(f"{m.group(2)}-{m.group(3)}")
     return out
 
+def son_basarili(s):
+    """(zaman, kesin_mi): son basarili kosu. Hic yoksa bilinen en eski kosu, kesin=False.
+
+    last_run KULLANILMAZ: hata ve durdurma da onu yeniler, her gun hata veren planda
+    "N gundur yedek yok" uyarisi hic cikmazdi."""
+    def coz(x):
+        try: return datetime.strptime(x or "", TS_FMT)
+        except ValueError: return None
+    hist = [(coz(h.get("time")), h.get("status")) for h in s.get("history", [])]
+    zamanlar = [z for z, d in hist if z and d == "basarili"]
+    if coz(s.get("last_ok")): zamanlar.append(coz(s["last_ok"]))
+    if zamanlar: return max(zamanlar), True
+    return min((z for z, _ in hist if z), default=coz(s.get("last_run"))), False
+
 def build_report(p):
     """Haftalik ozet metni + uyari sayisi. Bolumler _bolum_* ureticilerinden gelir."""
     days = int(p.get("report_days") or 7)
@@ -1876,12 +1910,12 @@ def build_report(p):
     if bt_durum == "DEGISTI": uyari.append(bt_mesaj)
     if s.get("status") == "HATA": uyari.append("Son calisma HATA ile bitti.")
     stale = int(p.get("report_stale_days") or 0)
-    if stale and s.get("last_run"):
-        try:
-            gecen = (datetime.now() - datetime.strptime(s["last_run"], TS_FMT)).total_seconds() / 86400
-            if gecen > stale and s.get("status") != "basarili":
-                uyari.append(f"{gecen:.1f} gundur basarili yedek yok.")
-        except Exception as e: yut("build_report", e)
+    if stale and s.get("status") != "basarili":
+        son, kesin = son_basarili(s)
+        gecen = (datetime.now() - son).total_seconds() / 86400 if son else 0
+        if gecen > stale:
+            uyari.append(f"{gecen:.1f} gundur basarili yedek yok." if kesin else
+                         f"En az {gecen:.1f} gundur basarili yedek yok.")
     qw = int(p.get("report_quota_warn") or 0)
     if qw and pct >= qw: uyari.append(f"Kota %{pct:.1f} dolulua ulasti (esik %{qw}).")
     kalan = [t for t in snap.get("trash", []) if t.get("tracked") and t.get("remain_days", 1) <= 0]
@@ -2958,15 +2992,27 @@ def _gecmise_ekle(pid, kayit):
     h.insert(0, kayit)
     return h[:int(cfg().get("history_max") or 50)]
 
-def _asama_atlandi(p, pid, trigger):
-    """vzdump bitmedi: hicbir sey yapmadan cik. Bu bir hata degil, sonraki turda denenir."""
+def _asama_atlandi(p, pid, trigger, started):
+    """vzdump bitmedi: hicbir sey yapmadan cik. Bu bir hata degil, sonraki turda denenir.
+
+    last_run YAZILMAZ: is_due onu "bu slot islendi" diye okur ve yedek ertesi gune
+    kalirdi. Zamanlanmis kosuda slot bekleyen olarak isaretlenir; vzdump surdukce her
+    turda yeniden denenir, ama gecmise tek satir yazilir ve tek bildirim gider."""
     ozet = f"Proxmox yedegi calisiyordu ({p.get('vzdump_wait_min')} dk beklendi)"
-    log("vzdump hala calisiyor, bu tur atlandi (sonraki kontrolde tekrar denenecek)", pid)
-    put_pstate(pid, {"status": "atlandi", "summary": ozet, "last_skip": now_str(),
-                     "last_run": now_str(), "last_trigger": trigger,
-                     "history": _gecmise_ekle(pid, {"time": now_str(), "status": "atlandi",
-                                                    "summary": ozet, "trigger": trigger})})
-    if notify_wanted(p, "atlandi"):
+    s = pstate(read_state(), pid)
+    kayit = {"time": now_str(), "status": "atlandi", "summary": ozet, "trigger": trigger}
+    patch = {"status": "atlandi", "summary": ozet, "last_skip": now_str(), "last_trigger": trigger}
+    tekrar = False
+    if trigger == "zamanlanmis":
+        basladi = datetime.fromtimestamp(started)
+        slot = bekleyen_slot(s, basladi)
+        tekrar = slot is not None
+        patch["atlanan_slot"] = (slot or planli_slot(p, basladi)).strftime(TS_FMT)
+    if not tekrar:
+        log("vzdump hala calisiyor, bu tur atlandi (sonraki kontrolde tekrar denenecek)", pid)
+        patch["history"] = _gecmise_ekle(pid, kayit)
+    put_pstate(pid, patch)
+    if not tekrar and notify_wanted(p, "atlandi"):
         try: maybe_report(p, "atlandi", ozet, update_snapshot(p), {"trigger": trigger, "dur": 0})
         except Exception as e: log(f"atlandi maili gonderilemedi: {e}", pid)
 
@@ -2982,6 +3028,9 @@ def _asama_kopyala(p, pid):
     hedefler = plan_hedefleri(p)
     denemeler = []
     for i, hedef in enumerate(hedefler):
+        if i and durdur_isteniyor(pid):
+            log("kullanici durdurdu, siradaki yedek hedefler denenmeyecek", pid)
+            return False, 0, yarim, None, denemeler
         if i:
             log(f"yedek hedefe geciliyor ({i}/{len(hedefler) - 1}): {hedef}", pid)
             set_progress(pid, {"phase": "yedek-hedef",
@@ -3002,8 +3051,8 @@ def _asama_kopyala(p, pid):
         if ok:
             if i: log(f"yedek hedefe yazildi: {hedef} (birincil hedef basarisizdi)", pid)
             return True, uploaded, yarim, hedef, denemeler
-        log(f"hedef basarisiz: {hedef}", pid)
-    if len(hedefler) > 1:
+        if not durdur_isteniyor(pid): log(f"hedef basarisiz: {hedef}", pid)
+    if len(hedefler) > 1 and not durdur_isteniyor(pid):
         log(f"TUM hedefler basarisiz ({len(hedefler)} deneme) - hicbir yerde "
             f"silme yapilmayacak", pid)
     return False, 0, yarim, None, denemeler
@@ -3067,6 +3116,7 @@ def _asama_bitir(p, pid, trigger, started, ok, uploaded, moved, purged, atlandi,
     patch = {"last_run": now_str(), "status": status, "summary": summary,
              "last_trigger": trigger, "last_duration": dur,
              "aktif_hedef": aktif, "hedef_denemeleri": denemeler,
+             **({"last_ok": now_str()} if status == "basarili" else {}),
              "history": _gecmise_ekle(pid, {"time": now_str(), "status": status,
                                             "summary": summary, "trigger": trigger})}
     patch.update(snap)
@@ -3077,13 +3127,18 @@ def _asama_bitir(p, pid, trigger, started, ok, uploaded, moved, purged, atlandi,
                   "konf": konf, "konf_n": konf_n,
                   "aktif": aktif, "denemeler": denemeler, "yedege_dustu": yedege_dustu})
 
-def _asama_hata(p, pid, e):
+def _asama_hata(p, pid, e, trigger="zamanlanmis"):
     log(f"BEKLENMEDIK HATA: {e}", pid)
-    put_pstate(pid, {"last_run": now_str(), "status": "HATA", "summary": str(e)})
+    put_pstate(pid, {"last_run": now_str(), "status": "HATA", "summary": str(e),
+                     "last_trigger": trigger,
+                     "history": _gecmise_ekle(pid, {"time": now_str(), "status": "HATA",
+                                                    "summary": str(e), "trigger": trigger})})
     if p.get("notify_failure", True):
         send_mail(p.get("mail_to", ""), f"[Proxmox Yedek] {p['name']} - HATA",
                   f"Plan: {p['name']} ({pid})\nIstisna: {e}\nZaman: {now_str()}",
                   p.get("smtp_profile"), durum="HATA")
+        tg_gonder(tg_metin(f"{p['name']} — HATA",
+                           [f"Zaman   : {now_str()}", f"Sebep   : {e}"], "HATA"), p)
 
 def do_run(pid, trigger="zamanlanmis"):
     """Bir plani bastan sona calistirir. Asamalar _asama_* fonksiyonlarindadir;
@@ -3106,10 +3161,15 @@ def do_run(pid, trigger="zamanlanmis"):
     try:
         if not os.path.isdir(p["src_dir"]):
             raise RuntimeError(f"kaynak klasor yok: {p['src_dir']}")
+        # Bagli olmayan diskin baglama noktasi bos bir klasordur. rclone buna "basarili,
+        # 0 dosya" der, ardindan saklama kurali Drive'daki yedekleri eskitir.
+        if not os.listdir(p["src_dir"]):
+            raise RuntimeError(f"kaynak klasor bos: {p['src_dir']} (disk bagli mi?) - "
+                               "hicbir sey yuklenmedi ve silinmedi")
         set_progress(pid, {"phase": "vzdump-bekleme",
                            "phase_label": "Proxmox yedeği bekleniyor"})
         if not wait_for_vzdump(p):
-            _asama_atlandi(p, pid, trigger); return
+            _asama_atlandi(p, pid, trigger, started); return
         ok, uploaded, yarim, aktif, denemeler = _asama_kopyala(p, pid)
         durduruldu = durdur_isteniyor(pid)
         if durduruldu:
@@ -3125,7 +3185,7 @@ def do_run(pid, trigger="zamanlanmis"):
         _asama_bitir(ph, pid, trigger, started, ok, uploaded, moved, purged, atlandi, yarim,
                      konf, konf_n, aktif, denemeler, durduruldu=durduruldu)
     except Exception as e:
-        _asama_hata(p, pid, e)
+        _asama_hata(p, pid, e, trigger)
     finally:
         clear_progress(pid)
         durdur_temizle(pid)

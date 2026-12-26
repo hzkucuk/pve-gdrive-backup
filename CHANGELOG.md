@@ -2,6 +2,26 @@
 
 Bu projede yapılan tüm iddialar ölçülerek doğrulanmıştır; her sürümde nasıl doğrulandığı yazılıdır.
 
+## Yayınlanmadı
+
+### Altı sessiz kusur
+
+- **Atlanan yedek ertesi güne kalıyordu.** Proxmox yedeği bekleme süresini aşınca tur atlanıyor,
+  ama `last_run` yazıldığı için o günün hakkı tükeniyordu; ekranda ve logda "yeniden denenir"
+  yazıyordu. Artık her kontrolde yeniden denenir (planlı saatten sonra en fazla 24 saat, gece
+  yarısını geçse de). Geçmişe tek satır yazılır, tek bildirim gider. Yükleme, Proxmox yedeği
+  biter bitmez başlar: bu saat gündüze denk gelebilir.
+- **Boş kaynak klasör başarı sayılmıyor.** Disk bağlı değilken klasör boş görünür; koşu
+  "başarılı, 0 dosya" deyip saklama kuralını çalıştırıyordu. Artık HATA verir, hiçbir şey silinmez.
+- **"N gündür başarılı yedek yok" uyarısı** son koşudan değil son başarılı koşudan hesaplanır.
+  Her gün hata veren planda hiç çıkmıyordu.
+- **İstisnayla biten koşu** geçmişe ve haftalık rapordaki hata sayısına girer, Telegram'a da düşer.
+- **`proxmox-link.sh`** Datacenter notlarını okuyamazsa hiçbir şey yazmadan çıkar. Eskiden
+  notları boş sayıp üzerine yazabiliyordu.
+- **"Durdur"** sıradaki yedek hedefe geçirmez.
+
+**Doğrulandı.** Yedi yeni test; altı kusurun testi eski kodda düşüyor. Gerçek Proxmox'ta denenmedi.
+
 ## 1.11.6 — 2026-12-18
 
 ### Uzun yükleme sürerken "zamanlayıcı duruyor olabilir" yanlış alarmı
