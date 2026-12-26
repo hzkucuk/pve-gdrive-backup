@@ -20,3 +20,4 @@ docs/_transcripts/
 # TypeScript
 ui/node_modules/
 ui/dist/
+.sifre
