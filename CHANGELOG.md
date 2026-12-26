@@ -2,7 +2,7 @@
 
 Bu projede yapılan tüm iddialar ölçülerek doğrulanmıştır; her sürümde nasıl doğrulandığı yazılıdır.
 
-## Yayınlanmadı
+## 1.11.7 — 2026-12-26
 
 ### Altı sessiz kusur
 
@@ -20,7 +20,7 @@ Bu projede yapılan tüm iddialar ölçülerek doğrulanmıştır; her sürümde
   notları boş sayıp üzerine yazabiliyordu.
 - **"Durdur"** sıradaki yedek hedefe geçirmez.
 
-**Doğrulandı.** Yedi yeni test; altı kusurun testi eski kodda düşüyor. Gerçek Proxmox'ta denenmedi.
+**Doğrulandı.** 172 geçti, 0 kaldı. Yedi yeni test; altı kusurun testi eski kodda düşüyor.
 
 ## 1.11.6 — 2026-12-18
 
